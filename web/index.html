@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>国考行测离线刷题器 (2022–2026)</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --muted:#94a3b8; --text:#f1f5f9; --accent:#38bdf8; --ok:#22c55e; --bad:#ef4444; --border:#334155; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background:var(--bg); color:var(--text); line-height:1.65; }
+    header { position:sticky; top:0; z-index:10; background:rgba(15,23,42,.95); backdrop-filter:blur(8px); border-bottom:1px solid var(--border); padding:12px 16px; }
+    .wrap { max-width:960px; margin:0 auto; padding:16px; }
+    .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+    select, input, button { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:14px; }
+    button { cursor:pointer; transition:.15s; }
+    button:hover { border-color:var(--accent); }
+    button.primary { background:#0284c7; border-color:#0284c7; color:#fff; }
+    button.active { background:#7c2d12; border-color:#f97316; }
+    .stats { font-size:13px; color:var(--muted); margin-top:8px; display:flex; gap:14px; flex-wrap:wrap; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; margin-top:14px; }
+    .meta { display:flex; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--muted); margin-bottom:10px; }
+    .tag { background:#0f172a; border:1px solid var(--border); border-radius:999px; padding:2px 10px; }
+    .material { background:#0f172a; border-left:3px solid var(--accent); padding:10px 14px; border-radius:6px; margin-bottom:12px; white-space:pre-wrap; font-size:14px; }
+    .stem { font-size:16px; white-space:pre-wrap; margin-bottom:16px; }
+    .opts { display:grid; gap:10px; }
+    .opt { text-align:left; padding:12px 14px; border-radius:10px; border:1px solid var(--border); background:#0f172a; color:var(--text); font-size:15px; white-space:pre-wrap; }
+    .opt.correct { border-color:var(--ok); background:rgba(34,197,94,.16); }
+    .opt.wrong { border-color:var(--bad); background:rgba(239,68,68,.16); }
+    .explain { margin-top:16px; padding:14px; border-radius:10px; background:#0f172a; border:1px solid var(--border); white-space:pre-wrap; font-size:14px; }
+    .nav { display:flex; justify-content:space-between; align-items:center; margin-top:16px; gap:8px; flex-wrap:wrap; }
+    .kbd { font-size:12px; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap" style="padding:0">
+      <div class="row">
+        <strong style="margin-right:8px">国考行测离线刷题器</strong>
+        <select id="modSel"><option value="">全部模块</option></select>
+        <select id="yearSel"><option value="">全部年份</option></select>
+        <input id="kwInput" placeholder="搜索题干 / 考点 / 解析..." style="flex:1;min-width:160px" />
+        <button id="shuffleBtn">随机打乱</button>
+        <button id="wrongOnlyBtn">仅看错题本 (0)</button>
+        <button id="exportWrongBtn" class="primary">导出错题 MD</button>
+      </div>
+      <div class="stats" id="statsBar">正在加载题库...</div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="card" id="quizCard">加载中...</div>
+  </main>
+
+  <script src="./data.js"></script>
+  <script>
+    (function () {
+      const STORAGE_KEY = "guokao_quiz_state_v1";
+      const BANK = window.GUOKAO_BANK;
+      if (!BANK || !Array.isArray(BANK.questions)) {
+        document.getElementById("quizCard").textContent = "未找到 web/data.js，请先运行 python3 tools/build_quiz_app.py";
+        return;
+      }
+      let state = { answered: {}, wrong: {} };
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+        if (saved && saved.answered && saved.wrong) state = saved;
+      } catch (_) {}
+      const saveState = () => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {} };
+
+      const modSel = document.getElementById("modSel");
+      const yearSel = document.getElementById("yearSel");
+      const kwInput = document.getElementById("kwInput");
+      const wrongOnlyBtn = document.getElementById("wrongOnlyBtn");
+      const statsBar = document.getElementById("statsBar");
+      const card = document.getElementById("quizCard");
+
+      BANK.modules.forEach((m) => { const o = document.createElement("option"); o.value = m; o.textContent = m; modSel.appendChild(o); });
+      BANK.years.forEach((y) => { const o = document.createElement("option"); o.value = y; o.textContent = y + "年"; yearSel.appendChild(o); });
+
+      let list = BANK.questions.slice();
+      let pos = 0;
+      let wrongOnly = false;
+      let elapsedSec = 0;
+      setInterval(() => { elapsedSec++; updateStats(); }, 1000);
+
+      function applyFilter() {
+        const m = modSel.value;
+        const y = yearSel.value;
+        const kw = kwInput.value.trim().toLowerCase();
+        list = BANK.questions.filter((item) => {
+          if (wrongOnly && !state.wrong[item.qid]) return false;
+          if (m && item.m !== m) return false;
+          if (y && !item.y.includes(y)) return false;
+          if (kw && !(item.q + " " + item.pt + " " + item.e + " " + item.o.join(" ")).toLowerCase().includes(kw)) return false;
+          return true;
+        });
+        pos = 0;
+        render();
+      }
+
+      function updateStats() {
+        const done = Object.keys(state.answered).length;
+        const wrongCount = Object.keys(state.wrong).length;
+        const right = Object.entries(state.answered).filter(([qid, ans]) => !state.wrong[qid] && ans).length;
+        const acc = done ? ((right / done) * 100).toFixed(1) : "0.0";
+        const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+        const ss = String(elapsedSec % 60).padStart(2, "0");
+        wrongOnlyBtn.textContent = `仅看错题本 (${wrongCount})`;
+        wrongOnlyBtn.classList.toggle("active", wrongOnly);
+        statsBar.innerHTML =
+          `<span>当前筛选：<b>${list.length}</b> / ${BANK.count} 题</span>` +
+          `<span>已作答：<b>${done}</b> 题</span>` +
+          `<span>正确率：<b>${acc}%</b></span>` +
+          `<span>错题本：<b>${wrongCount}</b> 题</span>` +
+          `<span>本次计时：<b>${mm}:${ss}</b></span>`;
+      }
+
+      function answerCurrent(letter) {
+        const item = list[pos];
+        if (!item) return;
+        state.answered[item.qid] = letter;
+        if (letter !== item.a) state.wrong[item.qid] = letter;
+        else delete state.wrong[item.qid];
+        saveState();
+        render();
+      }
+
+      function render() {
+        updateStats();
+        if (!list.length) {
+          card.innerHTML = "<p>当前筛选条件下没有题目。</p>";
+          return;
+        }
+        const item = list[pos];
+        const chosen = state.answered[item.qid] || "";
+        const letters = ["A", "B", "C", "D"];
+        const metaHtml = [
+          `#${pos + 1}/${list.length}`,
+          `QID ${item.qid}`,
+          item.m,
+          item.s,
+          item.y ? `${item.y}年` : "",
+          item.p,
+        ].filter(Boolean).map((t) => `<span class="tag">${esc(t)}</span>`).join("");
+
+        const matHtml = item.mat ? `<details class="material"><summary>查看所属材料（点击展开）</summary><div style="margin-top:8px">${esc(item.mat)}</div></details>` : "";
+        const optsHtml = letters.map((L, i) => {
+          let cls = "opt";
+          if (chosen) {
+            if (L === item.a) cls += " correct";
+            else if (L === chosen) cls += " wrong";
+          }
+          return `<button class="${cls}" data-ans="${L}"><strong>${L}.</strong> ${esc(item.o[i] || "")}</button>`;
+        }).join("");
+
+        const expHtml = chosen
+          ? `<div class="explain"><strong>正确答案：${esc(item.a)}</strong>${chosen === item.a ? " ✅ 回答正确" : ` ❌ 你的选择：${esc(chosen)}`}\n\n${esc(item.e || "（无解析）")}</div>`
+          : "";
+
+        card.innerHTML =
+          `<div class="meta">${metaHtml}</div>` +
+          matHtml +
+          `<div class="stem">${esc(item.q)}</div>` +
+          `<div class="opts">${optsHtml}</div>` +
+          expHtml +
+          `<div class="nav">` +
+            `<div class="row"><button id="prevBtn">← 上一题</button><button id="nextBtn" class="primary">下一题 →</button><button id="revealBtn">显示答案</button></div>` +
+            `<span class="kbd">快捷键：A/B/C/D 或 1-4 作答，←/→ 切题</span>` +
+          `</div>`;
+
+        card.querySelectorAll("[data-ans]").forEach((btn) => btn.addEventListener("click", () => answerCurrent(btn.dataset.ans)));
+        document.getElementById("prevBtn").addEventListener("click", () => { if (pos > 0) { pos--; render(); } });
+        document.getElementById("nextBtn").addEventListener("click", () => { if (pos < list.length - 1) { pos++; render(); } });
+        document.getElementById("revealBtn").addEventListener("click", () => {
+          if (!state.answered[item.qid]) { state.answered[item.qid] = "?"; saveState(); render(); }
+        });
+      }
+
+      function esc(s) {
+        return String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+      }
+
+      modSel.addEventListener("change", applyFilter);
+      yearSel.addEventListener("change", applyFilter);
+      kwInput.addEventListener("input", applyFilter);
+      wrongOnlyBtn.addEventListener("click", () => { wrongOnly = !wrongOnly; applyFilter(); });
+      document.getElementById("shuffleBtn").addEventListener("click", () => {
+        for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
+        pos = 0; render();
+      });
+      document.getElementById("exportWrongBtn").addEventListener("click", () => {
+        const wrongItems = BANK.questions.filter((q) => state.wrong[q.qid]);
+        const lines = ["# 国考行测错题本", "", `共 ${wrongItems.length} 题`, ""];
+        wrongItems.forEach((q, i) => {
+          lines.push(`## ${i + 1}. [${q.m} · ${q.y}] (QID ${q.qid})`, "", q.q, "");
+          ["A", "B", "C", "D"].forEach((L, idx) => lines.push(`- ${L}. ${q.o[idx]}`));
+          lines.push("", `**你的选择**：${state.wrong[q.qid]} ｜ **正确答案**：${q.a}`, "", `**解析**：${q.e}`, "");
+        });
+        const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "guokao_wrong_book.md";
+        a.click();
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (document.activeElement === kwInput) return;
+        const map = { "1": "A", "2": "B", "3": "C", "4": "D", a: "A", b: "B", c: "C", d: "D" };
+        const L = map[e.key.toLowerCase()];
+        if (L) answerCurrent(L);
+        else if (e.key === "ArrowLeft" && pos > 0) { pos--; render(); }
+        else if (e.key === "ArrowRight" && pos < list.length - 1) { pos++; render(); }
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

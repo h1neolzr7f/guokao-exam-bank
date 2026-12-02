@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tools.build_quiz_app import build_web_data
 from tools.guokao_cli import filter_questions, load_questions, main, validate_bank
 
 
@@ -30,3 +31,14 @@ def test_search_and_quiz_export(tmp_path: Path, capsys) -> None:
     assert main(["quiz", "--module", "判断推理", "-n", "5", "--seed", "7", "-o", str(out_md)]) == 0
     txt = out_md.read_text("utf-8")
     assert "## 第 5 题" in txt and "## 参考答案" in txt
+
+
+def test_build_web_quiz_app(tmp_path: Path) -> None:
+    out_js = tmp_path / "data.js"
+    info = build_web_data(out_path=out_js)
+    assert info["count"] >= 1000
+    assert info["modules"] >= 5
+    content = out_js.read_text("utf-8")
+    assert content.startswith("window.GUOKAO_BANK = ")
+    html = (Path(__file__).resolve().parent.parent / "web" / "index.html").read_text("utf-8")
+    assert "window.GUOKAO_BANK" in html and "exportWrongBtn" in html
